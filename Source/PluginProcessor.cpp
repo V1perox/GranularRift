@@ -27,6 +27,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout GranularRiftAudioProcessor::
     addF ("spray",   "Spray",      Range (0.0f, 1.0f, 0.001f),          0.2f);
     addF ("shape",   "Shape",      Range (0.0f, 1.0f, 0.001f),          0.0f);
     addF ("retrig",  "Retrigger",  Range (0.0f, 1.0f, 0.001f),          0.5f);
+    addF ("reverse", "Reverse",    Range (0.0f, 1.0f, 0.001f),          0.0f);
+    addF ("scatter", "Scatter",    Range (0.0f, 12.0f, 0.01f),          0.0f,   "st");
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "scale", 1 }, "Scale",
+        juce::StringArray { "Off", "Major", "Minor", "Penta", "Fifths" }, 0));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "root", 1 }, "Root",
+        juce::StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "freeze", 1 }, "Freeze", false));
 
     // --- Grain Delay ---
@@ -57,6 +63,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GranularRiftAudioProcessor::
     addF ("deep",    "Deep FX",     Range (0.0f, 1.0f, 0.001f),  0.0f);
     addF ("tone",    "Tone",        Range (-1.0f, 1.0f, 0.001f), 0.0f);
     addF ("master",  "Master Mix",  Range (0.0f, 1.0f, 0.001f),  1.0f);
+    addF ("outGain", "Output",      Range (-24.0f, 12.0f, 0.1f), 0.0f, "dB");
 
     return layout;
 }
@@ -73,6 +80,8 @@ GranularRiftAudioProcessor::GranularRiftAudioProcessor()
     pSpeed = g ("speed");   pOffset = g ("offset"); pDensity = g ("density"); pSize = g ("size");
     pPitch = g ("pitch");   pPan = g ("pan");       pSpread = g ("spread");   pSpray = g ("spray");
     pShape = g ("shape");   pRetrig = g ("retrig"); pFreeze = g ("freeze");
+    pReverse = g ("reverse"); pScatter = g ("scatter"); pScale = g ("scale"); pRoot = g ("root");
+    pOutGain = g ("outGain");
     pDlyTime = g ("dlyTime"); pDlyFb = g ("dlyFb"); pDlyTone = g ("dlyTone"); pDlyMix = g ("dlyMix");
     pGranMix = g ("granMix"); pSpace = g ("space"); pDeep = g ("deep"); pTone = g ("tone"); pMaster = g ("master");
 
@@ -108,6 +117,7 @@ void GranularRiftAudioProcessor::prepareToPlay (double sr, int)
 
     granMixSm.reset (sr, 0.03); granMixSm.setCurrentAndTargetValue (pGranMix->load());
     masterSm.reset  (sr, 0.03); masterSm.setCurrentAndTargetValue  (pMaster->load());
+    outGainSm.reset (sr, 0.03); outGainSm.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
 }
 
 //==============================================================================
@@ -153,6 +163,8 @@ void GranularRiftAudioProcessor::updateControl (int chunk)
     e.g.pitchSemi = *pPitch; e.g.pan = *pPan; e.g.panSpread = *pSpread; e.g.spray = *pSpray;
     e.g.shape = *pShape;  e.g.regularity = *pRetrig; e.g.freeze = pFreeze->load() > 0.5f;
     e.dlyMix = *pDlyMix;  e.space = *pSpace; e.tone = *pTone; e.deep = *pDeep;
+    e.g.reverse = *pReverse; e.g.scatter = *pScatter;
+    e.g.scale = (int) pScale->load(); e.g.root = (int) pRoot->load();
 
     for (int i = 0; i < 2; ++i)
     {
@@ -188,6 +200,7 @@ void GranularRiftAudioProcessor::updateControl (int chunk)
     spaceAmt = e.space;
     granMixSm.setTargetValue (*pGranMix);
     masterSm.setTargetValue  (*pMaster);
+    outGainSm.setTargetValue (juce::Decibels::decibelsToGain (pOutGain->load()));
 
     vizEffOffsetMs.store (e.g.offsetMs, std::memory_order_relaxed);
     vizEffSpray.store    (e.g.spray,    std::memory_order_relaxed);
@@ -246,8 +259,9 @@ void GranularRiftAudioProcessor::processSub (float* L, float* R, int n)
     for (int k = 0; k < n; ++k)
     {
         const float m = masterSm.getNextValue();
-        L[k] = dryL[(size_t) k] * (1.0f - m) + wetL[(size_t) k] * m;
-        R[k] = dryR[(size_t) k] * (1.0f - m) + wetR[(size_t) k] * m;
+        const float og = outGainSm.getNextValue();
+        L[k] = (dryL[(size_t) k] * (1.0f - m) + wetL[(size_t) k] * m) * og;
+        R[k] = (dryR[(size_t) k] * (1.0f - m) + wetR[(size_t) k] * m) * og;
         pkL = juce::jmax (pkL, std::abs (L[k]));
         pkR = juce::jmax (pkR, std::abs (R[k]));
         peak = juce::jmax (peak, pkL, pkR);
@@ -313,20 +327,40 @@ namespace
             { "Init", {
                 { "speed", 1.0f }, { "offset", 300.0f }, { "density", 20.0f }, { "size", 120.0f },
                 { "pitch", 0.0f }, { "pan", 0.0f }, { "spread", 0.5f }, { "spray", 0.2f },
-                { "shape", 0.0f }, { "retrig", 0.5f }, { "dlyMix", 0.0f }, { "dlyFb", 0.4f },
+                { "shape", 0.0f }, { "retrig", 0.5f }, { "reverse", 0.0f }, { "scatter", 0.0f },
+                { "scale", 0.0f }, { "root", 0.0f }, { "dlyMix", 0.0f }, { "dlyFb", 0.4f },
                 { "space", 0.25f }, { "deep", 0.0f }, { "tone", 0.0f }, { "granMix", 1.0f },
-                { "master", 1.0f }, { "mod1Depth", 0.0f }, { "mod2Depth", 0.0f }, { "freeze", 0.0f } } },
-            { "Atmosfera", {
+                { "master", 1.0f }, { "outGain", 0.0f }, { "mod1Depth", 0.0f }, { "mod2Depth", 0.0f },
+                { "freeze", 0.0f } } },
+            { "Atmosphere", {
                 { "speed", 0.08f }, { "density", 40.0f }, { "size", 320.0f }, { "spread", 0.9f },
                 { "spray", 0.6f }, { "retrig", 0.1f }, { "dlyMix", 0.35f }, { "dlyFb", 0.55f },
                 { "space", 0.6f }, { "mod1Depth", 0.3f }, { "mod1Target", 2.0f } } },
-            { "Rytm", {
+            { "Rhythm", {
                 { "density", 8.0f }, { "size", 90.0f }, { "spray", 0.05f }, { "spread", 0.3f },
                 { "shape", 0.8f }, { "retrig", 1.0f }, { "dlyMix", 0.25f }, { "space", 0.15f } } },
-            { "Lodowy", {
+            { "Frozen", {
                 { "speed", 0.0f }, { "density", 55.0f }, { "size", 70.0f }, { "pitch", 12.0f },
                 { "spray", 0.35f }, { "spread", 1.0f }, { "shape", 0.2f }, { "retrig", 0.2f },
-                { "dlyMix", 0.3f }, { "dlyFb", 0.6f }, { "space", 0.5f } } }
+                { "dlyMix", 0.3f }, { "dlyFb", 0.6f }, { "space", 0.5f } } },
+            { "Glass", {
+                { "speed", 0.3f }, { "density", 70.0f }, { "size", 45.0f }, { "pitch", 12.0f },
+                { "scatter", 5.0f }, { "scale", 3.0f }, { "spray", 0.5f }, { "spread", 1.0f },
+                { "shape", 0.3f }, { "retrig", 0.2f }, { "dlyMix", 0.3f }, { "dlyFb", 0.55f },
+                { "space", 0.55f }, { "tone", 0.2f } } },
+            { "Tide", {
+                { "speed", -0.4f }, { "density", 30.0f }, { "size", 260.0f }, { "spray", 0.7f },
+                { "spread", 0.8f }, { "reverse", 0.35f }, { "space", 0.65f }, { "dlyMix", 0.25f },
+                { "tone", -0.25f }, { "mod1Depth", 0.35f }, { "mod1Target", 2.0f } } },
+            { "Stutter", {
+                { "speed", 0.0f }, { "density", 12.0f }, { "size", 80.0f }, { "retrig", 1.0f },
+                { "shape", 0.9f }, { "reverse", 0.4f }, { "spray", 0.02f }, { "dlyMix", 0.2f },
+                { "deep", 0.25f } } },
+            { "Cosmos", {
+                { "speed", 0.15f }, { "density", 90.0f }, { "size", 380.0f }, { "pitch", -12.0f },
+                { "scatter", 7.0f }, { "scale", 2.0f }, { "spray", 0.8f }, { "spread", 1.0f },
+                { "reverse", 0.2f }, { "space", 0.85f }, { "dlyMix", 0.4f }, { "dlyFb", 0.65f },
+                { "tone", -0.35f }, { "mod1Depth", 0.4f }, { "mod1Target", 2.0f } } }
         };
         return p;
     }
@@ -370,6 +404,8 @@ void GranularRiftAudioProcessor::randomise()
     setParam ("dlyMix", rf (0.0f, 0.5f));   setParam ("dlyFb", rf (0.2f, 0.7f));
     setParam ("space", rf (0.1f, 0.7f));    setParam ("deep", rf (0.0f, 0.4f));
     setParam ("tone", rf (-0.5f, 0.5f));
+    setParam ("reverse", rf (0.0f, 0.5f));  setParam ("scatter", rf (0.0f, 6.0f));
+    setParam ("scale", (float) r.nextInt (5));
 }
 
 void GranularRiftAudioProcessor::setCurveShape (int m, int shape)

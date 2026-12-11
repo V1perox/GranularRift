@@ -35,6 +35,10 @@ struct GrainParams
     float shape      = 0.0f;     // 0 = Hann, 1 = perkusyjne
     float regularity = 0.5f;     // 0 = losowo, 1 = rytmicznie
     bool  freeze     = false;
+    float reverse    = 0.0f;     // 0..1 prawdopodobienstwo odwrocenia ziarna
+    float scatter    = 0.0f;     // 0..12 st losowy rozrzut wysokosci
+    int   scale      = 0;        // 0 = off, 1 major, 2 minor, 3 pentatonic, 4 fifths
+    int   root       = 0;        // 0..11 (C..B)
 };
 
 class GranularEngine
@@ -132,6 +136,7 @@ public:
 
             g.pos += g.inc;
             if (g.pos >= (double) bufSize) g.pos -= (double) bufSize;
+            else if (g.pos < 0.0)          g.pos += (double) bufSize;
             if (++g.age >= g.len) g.active = false;
         }
 
@@ -151,7 +156,11 @@ private:
         if (g == nullptr) return;
 
         const int    len   = juce::jmax (64, (int) ((double) params.sizeMs * 0.001 * sampleRate));
-        const double ratio = std::pow (2.0, (double) params.pitchSemi / 12.0);
+        // pitch: baza + losowy rozrzut, opcjonalnie kwantyzowany do skali
+        float semis = params.pitchSemi + (rng.nextFloat() * 2.0f - 1.0f) * params.scatter;
+        if (params.scale > 0) semis = quantise (semis, params.scale, params.root);
+        const double ratio = std::pow (2.0, (double) semis / 12.0);
+        const bool   reversed = rng.nextFloat() < params.reverse;
 
         double startLag = lag + (double) rng.nextFloat() * (double) params.spray
                                 * (double) sprayMaxMs * 0.001 * sampleRate;
@@ -165,16 +174,22 @@ private:
         const float p     = juce::jlimit (-1.0f, 1.0f, params.pan + (rng.nextFloat() * 2.0f - 1.0f) * params.panSpread);
         const float angle = (p + 1.0f) * juce::MathConstants<float>::pi * 0.25f;   // równa moc
 
+        if (reversed)   // czytaj ziarno od konca do poczatku (nadal za glowica zapisu)
+        {
+            pos += (double) len * ratio;
+            if (pos >= (double) bufSize) pos -= (double) bufSize;
+        }
+
         g->active = true;
         g->pos    = pos;
-        g->inc    = ratio;
+        g->inc    = reversed ? -ratio : ratio;
         g->age    = 0;
         g->len    = len;
         g->gL     = std::cos (angle) * 1.41421356f;
         g->gR     = std::sin (angle) * 1.41421356f;
         g->lag01  = (float) juce::jlimit (0.0, 1.0, startLag / ((double) vizSeconds * sampleRate));
         g->pan    = p;
-        g->pitch  = params.pitchSemi / 24.0f;
+        g->pitch  = juce::jlimit (-1.0f, 1.0f, semis / 24.0f);
     }
 
     double nextInterval()
@@ -184,6 +199,34 @@ private:
         const double expo = -std::log (1.0 - u);                        // rozkład wykładniczy, średnia 1
         const double f    = (double) params.regularity + (1.0 - (double) params.regularity) * expo;
         return juce::jmax (1.0, mean * f);
+    }
+
+    // Kwantyzacja do najblizszego dzwieku skali (wzgledem tonacji "root")
+    static float quantise (float semis, int scale, int root)
+    {
+        static const int major[]  { 0, 2, 4, 5, 7, 9, 11 };
+        static const int minor[]  { 0, 2, 3, 5, 7, 8, 10 };
+        static const int penta[]  { 0, 2, 4, 7, 9 };
+        static const int fifths[] { 0, 7 };
+        const int* notes = major; int count = 7;
+        switch (scale) { case 2: notes = minor; break;
+                         case 3: notes = penta; count = 5; break;
+                         case 4: notes = fifths; count = 2; break;
+                         default: break; }
+
+        const int base = (int) std::lround (semis);
+        float best = semis, bestD = 1.0e9f;
+        for (int n = base - 12; n <= base + 12; ++n)
+        {
+            const int pc = ((n - root) % 12 + 12) % 12;
+            for (int k = 0; k < count; ++k)
+                if (notes[k] == pc)
+                {
+                    const float d = std::abs ((float) n - semis);
+                    if (d < bestD) { bestD = d; best = (float) n; }
+                }
+        }
+        return best;
     }
 
     void rebuildWindow (float shape)

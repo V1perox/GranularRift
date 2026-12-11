@@ -155,7 +155,7 @@ private:
     juce::Reverb   reverb;
 
     juce::dsp::StateVariableTPTFilter<float> toneLP, toneHP;
-    juce::SmoothedValue<float> granMixSm, masterSm;
+    juce::SmoothedValue<float> granMixSm, masterSm, outGainSm;
     float deepAmt = 0.0f, spaceAmt = 0.0f;
     double currentSR = 44100.0, hostBpm = 120.0;
     int currentProgram = 0;
@@ -165,7 +165,8 @@ private:
     std::atomic<float> *pSpeed, *pOffset, *pDensity, *pSize, *pPitch, *pPan, *pSpread,
                        *pSpray, *pShape, *pRetrig, *pFreeze,
                        *pDlyTime, *pDlyFb, *pDlyTone, *pDlyMix,
-                       *pGranMix, *pSpace, *pDeep, *pTone, *pMaster;
+                       *pGranMix, *pSpace, *pDeep, *pTone, *pMaster,
+                       *pReverse, *pScatter, *pScale, *pRoot, *pOutGain;
     std::atomic<float> *pModRate[2], *pModDepth[2], *pModTarget[2], *pModSync[2];
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GranularRiftAudioProcessor)

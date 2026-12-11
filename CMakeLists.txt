@@ -32,6 +32,12 @@ juce_add_plugin(GranularRift
 
 juce_generate_juce_header(GranularRift)
 
+# Wbudowane fonty (Inter + JetBrains Mono, licencja OFL) - wygladaja tak samo na kazdym komputerze
+juce_add_binary_data(RiftAssets SOURCES
+    Assets/InterRegular.ttf
+    Assets/InterSemiBold.ttf
+    Assets/JetBrainsMono.ttf)
+
 target_sources(GranularRift PRIVATE
     Source/GranularEngine.h
     Source/PluginProcessor.h
@@ -47,6 +53,7 @@ target_compile_definitions(GranularRift PUBLIC
 
 target_link_libraries(GranularRift
     PRIVATE
+        RiftAssets
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
